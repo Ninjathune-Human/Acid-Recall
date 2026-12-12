@@ -35,13 +35,15 @@ rows are as wide as the window allows, so the browser build shows the rack in pa
   machine (its level and its ON, the controls of its mixer strip), the sampler (its level and
   ON) and the effects (the master's meters). A touch elsewhere on a tranche opens its page, and
   the tranches of the page shown are outlined. Both stay in place on every page.
-- In the middle, one page: the two TB-303s, the two drum machines, the sampler, or the console
-  (the four machines' mixer strips side by side with the TB-303s' sidechain, then the effects
-  and the master in a row of cards).
-- A page's two machines are drawn without their mixer strip, at the largest scale the window
-  allows, and their step buttons are 44 points tall (the drum voices' buttons 40), whatever the
-  scale. In landscape from the home screen (the safe area, below the menu bar), a drum step is
-  45×44 points on an iPad Pro 11" and 55×44 on a 13"; Safari's toolbars leave a little less.
+- In the middle, one page: the two TB-303s, the TR-808, the TR-909, the sampler, or the
+  console (the four machines' mixer strips side by side with the TB-303s' sidechain, then the
+  effects and the master in a row of cards).
+- The machines are drawn without their mixer strip, at the largest scale the window allows,
+  and their step buttons are 44 points tall (the drum voices' buttons 40), whatever the scale.
+  A drum machine alone on its page fills it: its voice columns take the height left, and their
+  knobs grow with them (`Rack::drum_knob`). In landscape from the home screen (the safe area,
+  below the menu bar), a drum step is 48×44 points and a drum knob 57 points wide on an iPad
+  Pro 11" (55×44 and 65 on a 13"); Safari's toolbars leave a little less.
 
 The desktop app keeps the whole rack (`touch_page` is None).
 

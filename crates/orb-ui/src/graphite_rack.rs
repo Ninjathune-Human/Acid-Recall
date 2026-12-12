@@ -98,15 +98,19 @@ const TOUCH_VOICE: f32 = 40.0;
 /// The touch pages' margin and gap between rows, and the height of their rail, in points.
 const TOUCH_GAP: f32 = 12.0;
 const RAIL_HEIGHT: f32 = 80.0;
+/// The touch pages: the two TB-303s, each drum machine alone, the sampler and the console.
+const PAGES: usize = 5;
 /// The rail's tranches: their names, and the page each one opens.
 const RAIL: [(&str, usize); 6] = [
     ("TB-303 A", 0),
     ("TB-303 B", 0),
     ("TR-808", 1),
-    ("TR-909", 1),
-    ("SAMPLER", 2),
-    ("FX · MASTER", 3),
+    ("TR-909", 2),
+    ("SAMPLER", 3),
+    ("FX · MASTER", 4),
 ];
+/// The height of a drum row's voice columns (their knobs and switch) on the desktop rack.
+const DRUM_COLUMN: f32 = 165.0;
 
 #[derive(Clone, Copy)]
 struct Rack {
@@ -115,6 +119,9 @@ struct Rack {
     /// A row of the touch pages: its step buttons, and its drum voices' buttons, are
     /// `TOUCH_STEP` and `TOUCH_VOICE` points tall.
     touch: bool,
+    /// The height of a drum row's voice columns: `DRUM_COLUMN`, or taller for a drum machine
+    /// alone on its touch page, whose knobs then grow to fill them (`Rack::drum_knob`).
+    column: f32,
 }
 
 impl Rack {
@@ -126,7 +133,26 @@ impl Rack {
             origin: avail.center() - Vec2::new(WIDTH, HEIGHT) * scale * 0.5,
             scale,
             touch: false,
+            column: DRUM_COLUMN,
         }
+    }
+
+    /// A drum voice's knob `n` in its column at `x`, in a row at `y`, for a machine whose voices
+    /// have at most `most` knobs. In taller columns the knobs are wider, one row of the columns
+    /// per parameter, down to the switches at the columns' foot.
+    fn drum_knob(self, x: f32, y: f32, n: usize, most: usize) -> Rect {
+        if self.column <= DRUM_COLUMN {
+            return self.rect(x + 12.0, y + 35.0 + n as f32 * 40.0, 22.0, 40.0);
+        }
+        let pitch = (self.column - 26.0) / most as f32;
+        // `rack_knob` draws the knob as wide as its rect and its label at the rect's foot
+        let width = ((pitch - 14.0) / 1.28).min(40.0);
+        self.rect(
+            x + (46.0 - width) * 0.5,
+            y + 35.0 + n as f32 * pitch,
+            width,
+            1.28 * width + 14.0,
+        )
     }
 
     /// A TB-303 row's step buttons: their top below the row's top, and their height.
@@ -144,11 +170,13 @@ impl Rack {
     /// A drum row's voice buttons and step buttons: the top of each below the row's top, and
     /// the height of each.
     fn drum_strips(self) -> [(f32, f32); 2] {
+        // under the voice columns, which start 33 below the row's top
+        let top = 37.0 + self.column;
         if self.touch {
             let voice = TOUCH_VOICE / self.scale;
-            [(202.0, voice), (208.0 + voice, TOUCH_STEP / self.scale)]
+            [(top, voice), (top + 6.0 + voice, TOUCH_STEP / self.scale)]
         } else {
-            [(202.0, 18.0), (226.0, 19.0)]
+            [(top, 18.0), (top + 24.0, 19.0)]
         }
     }
 
@@ -249,6 +277,7 @@ pub(crate) fn machine_power_button(
             origin: Pos2::ZERO,
             scale,
             touch: false,
+            column: DRUM_COLUMN,
         },
         rect,
         id,
@@ -273,6 +302,7 @@ impl TouchLayout {
             origin: inner.min - Vec2::new(14.0 * WIDTH / 1280.0, 10.0) * scale,
             scale,
             touch: false,
+            column: DRUM_COLUMN,
         };
         let rail_top = inner.bottom() - RAIL_HEIGHT;
         let page = Rect::from_min_max(
@@ -294,32 +324,44 @@ impl TouchLayout {
     }
 }
 
-/// Two machines' rows stacked in a touch page, without their mixer strips: the rack, and the
-/// top of each row in it. The rows are as wide as the page, unless their touch buttons need
-/// more height than it has; then they are smaller and centered.
-fn touch_rows(page: Rect, rows: [usize; 2]) -> (Rack, [f32; 2]) {
-    // a row's height in points is `fixed * scale + touch`
-    let parts = |row: usize| {
-        if row < 2 {
-            (138.0, TOUCH_STEP)
-        } else {
-            (218.0, TOUCH_VOICE + TOUCH_STEP)
-        }
-    };
-    let ((fixed_a, touch_a), (fixed_b, touch_b)) = (parts(rows[0]), parts(rows[1]));
-    let width = 832.0 * WIDTH / 1280.0;
-    let scale = (page.width() / width)
-        .min((page.height() - TOUCH_GAP - touch_a - touch_b) / (fixed_a + fixed_b))
-        .max(0.1);
-    let rack = Rack {
+/// The width of a row without its mixer strip, as the touch pages draw it.
+const TOUCH_ROW: f32 = 832.0 * WIDTH / 1280.0;
+
+/// A rack for a touch page's rows, at `scale` and centered in the page, from its top.
+fn touch_rack(page: Rect, scale: f32, column: f32) -> Rack {
+    Rack {
         origin: Pos2::new(
-            page.center().x - (width * 0.5 + 14.0 * WIDTH / 1280.0) * scale,
+            page.center().x - (TOUCH_ROW * 0.5 + 14.0 * WIDTH / 1280.0) * scale,
             page.top(),
         ),
         scale,
         touch: true,
-    };
-    (rack, [0.0, rack.row_height(rows[0]) + TOUCH_GAP / scale])
+        column,
+    }
+}
+
+/// The two TB-303s stacked in their touch page: the rack, and the top of each row in it. The
+/// rows are as wide as the page, unless their step buttons need more height than it has; then
+/// they are smaller and centered.
+fn touch_basses(page: Rect) -> (Rack, [f32; 2]) {
+    // a TB-303 row is `138 * scale + TOUCH_STEP` points tall (`Rack::row_height`)
+    let scale = (page.width() / TOUCH_ROW)
+        .min((page.height() - TOUCH_GAP - 2.0 * TOUCH_STEP) / (2.0 * 138.0))
+        .max(0.1);
+    let rack = touch_rack(page, scale, DRUM_COLUMN);
+    (rack, [0.0, rack.row_height(0) + TOUCH_GAP / scale])
+}
+
+/// A drum machine alone in its touch page, its row at the page's top: as wide as the page,
+/// unless it needs more height than it has, and as tall as the page, its voice columns taking
+/// the height left for larger knobs.
+fn touch_drums(page: Rect) -> Rack {
+    // a drum row is `(column + 53) * scale + TOUCH_VOICE + TOUCH_STEP` points tall
+    let left = page.height() - TOUCH_VOICE - TOUCH_STEP;
+    let scale = (page.width() / TOUCH_ROW)
+        .min(left / (DRUM_COLUMN + 53.0))
+        .max(0.1);
+    touch_rack(page, scale, (left / scale - 53.0).max(DRUM_COLUMN))
 }
 
 /// A level fader of the touch rail: a touch or a drag anywhere along it sets the level there.
@@ -381,10 +423,10 @@ impl App {
 
     /// The touch pages, for the iPad (docs/web.md): the transport on top, one page in the middle
     /// and at the bottom a rail with each machine's level and ON, whose tranches turn the pages.
-    /// The pages are the two TB-303s, the two drum machines, the sampler, and the console (the
+    /// The pages are the two TB-303s, the TR-808, the TR-909, the sampler, and the console (the
     /// machines' mixer strips and the effects). Each page fits the window: no scrolling.
     pub(crate) fn graphite_pages(&mut self, ui: &mut Ui, avail: Rect) {
-        let page = self.touch_page.unwrap_or(0).min(3);
+        let page = self.touch_page.unwrap_or(0).min(PAGES - 1);
         let layout = TouchLayout::new(avail);
         ui.painter()
             .rect_filled(avail, 0.0, Color32::from_rgb(12, 14, 14));
@@ -392,14 +434,15 @@ impl App {
         ui.add_enabled_ui(active, |ui| {
             self.rack_transport(ui, layout.transport);
             match page {
-                0 | 1 => {
-                    let rows = [page * 2, page * 2 + 1];
-                    let (rack, ys) = touch_rows(layout.page, rows);
-                    for (row, y) in rows.into_iter().zip(ys) {
+                0 => {
+                    let (rack, ys) = touch_basses(layout.page);
+                    for (row, y) in ys.into_iter().enumerate() {
                         self.rack_row(ui, rack, row, y, false);
                     }
                 }
-                2 => self.graphite_sampler(ui, layout.page),
+                // the TR-808's page, then the TR-909's: rows 2 and 3
+                1 | 2 => self.rack_row(ui, touch_drums(layout.page), page + 1, 0.0, false),
+                3 => self.graphite_sampler(ui, layout.page),
                 _ => self.touch_console(ui, layout.page),
             }
             self.touch_rail(ui, layout.rail, page);
@@ -420,6 +463,7 @@ impl App {
                 origin: Pos2::new(left, page.top()) - Vec2::new(846.0 * WIDTH / 1280.0, y) * scale,
                 scale,
                 touch: false,
+                column: DRUM_COLUMN,
             };
             let card = rack.rect(846.0, y, 198.0, 168.0);
             rack.card(ui, card);
@@ -947,14 +991,15 @@ impl App {
             ]
         };
         let [(voice_top, voice_height), (step_top, step_height)] = rack.drum_strips();
+        let voices = if row == 2 { &VOICES_808 } else { &VOICES_909 };
+        let most = voices.iter().map(|v| v.len()).max().unwrap_or(1);
         for (i, name) in names.into_iter().enumerate() {
             let section = if row == 2 { "tr808" } else { "tr909" };
-            let voices = if row == 2 { &VOICES_808 } else { &VOICES_909 };
             let x = 224.0 + i as f32 * 50.0;
             // Subtle vertical voice groups make unequal parameter counts intentional and
             // leave nonexistent controls blank rather than inventing silent knobs.
             ui.painter().rect_filled(
-                rack.rect(x, y + 33.0, 46.0, 165.0),
+                rack.rect(x, y + 33.0, 46.0, rack.column),
                 3.0 * rack.scale,
                 Color32::from_rgb(25, 28, 28),
             );
@@ -964,7 +1009,7 @@ impl App {
                     rack,
                     &format!("{section}.{id}"),
                     label,
-                    rack.rect(x + 12.0, y + 35.0 + parameter as f32 * 40.0, 22.0, 40.0),
+                    rack.drum_knob(x, y, parameter, most),
                 );
             }
             if row == 2 && (3..=7).contains(&i) {
@@ -981,7 +1026,7 @@ impl App {
                 if button(
                     ui,
                     rack,
-                    rack.rect(x + 2.0, y + 174.0, 42.0, 18.0),
+                    rack.rect(x + 2.0, y + 9.0 + rack.column, 42.0, 18.0),
                     &id,
                     label,
                     original,
@@ -996,7 +1041,7 @@ impl App {
                 if button(
                     ui,
                     rack,
-                    rack.rect(x + 2.0, y + 174.0, 42.0, 18.0),
+                    rack.rect(x + 2.0, y + 9.0 + rack.column, 42.0, 18.0),
                     "tr909.flam_button",
                     "FLAM",
                     on,
@@ -1556,29 +1601,51 @@ mod tests {
                 assert!(avail.contains_rect(tranche));
                 assert!(tranche.top() > layout.page.bottom());
             }
-            for rows in [[0, 1], [2, 3]] {
-                let (rack, ys) = touch_rows(layout.page, rows);
-                for (row, y) in rows.into_iter().zip(ys) {
-                    let card = rack.rect(14.0, y, 832.0, rack.row_height(row));
-                    assert!(
-                        layout.page.expand(0.01).contains_rect(card),
-                        "{w}x{h} row {row}"
-                    );
-                    let strips = if row < 2 {
-                        vec![rack.tb_steps()]
-                    } else {
-                        rack.drum_strips().to_vec()
-                    };
-                    let (top, height) = *strips.last().unwrap();
-                    let step = rack.rect(224.0, y + top, 34.0, height);
-                    assert!(step.height() >= TOUCH_STEP - 0.01, "{w}x{h} row {row}");
-                    assert!(step.width() >= 44.0, "{w}x{h} row {row}: {step:?}");
-                    assert!(card.contains_rect(step));
+            let (basses, ys) = touch_basses(layout.page);
+            let drums = touch_drums(layout.page);
+            assert!(ys[1] > ys[0]);
+            for (row, rack, y) in [
+                (0, basses, ys[0]),
+                (1, basses, ys[1]),
+                (2, drums, 0.0),
+                (3, drums, 0.0),
+            ] {
+                let card = rack.rect(14.0, y, 832.0, rack.row_height(row));
+                let page = layout.page.expand(0.01);
+                assert!(page.contains_rect(card), "{w}x{h} row {row}");
+                let (top, height) = if row < 2 {
+                    rack.tb_steps()
+                } else {
+                    rack.drum_strips()[1]
+                };
+                let step = rack.rect(224.0, y + top, 34.0, height);
+                assert!(step.height() >= TOUCH_STEP - 0.01, "{w}x{h} row {row}");
+                assert!(step.width() >= 44.0, "{w}x{h} row {row}: {step:?}");
+                assert!(card.contains_rect(step));
+                if row >= 2 {
+                    // alone on its page, a drum machine fills it, with knobs of 44 points
+                    assert!((card.bottom() - layout.page.bottom()).abs() < 0.01);
+                    let most = if row == 2 { 3 } else { 4 };
+                    let switch = rack.rect(226.0, y + 9.0 + rack.column, 42.0, 18.0);
+                    for n in 0..most {
+                        let knob = rack.drum_knob(224.0, y, n, most);
+                        assert!(knob.width() >= 44.0, "{w}x{h} row {row}: {knob:?}");
+                        assert!(knob.bottom() <= switch.top(), "{w}x{h} row {row}");
+                    }
                 }
-                let (_, ys) = touch_rows(layout.page, rows);
-                assert!(ys[1] > ys[0]);
             }
         }
+    }
+
+    #[test]
+    fn the_desktop_drum_rows_keep_their_geometry() {
+        let rack = Rack::fit(Rect::from_min_size(Pos2::ZERO, Vec2::new(WIDTH, HEIGHT)));
+        assert_eq!(rack.drum_strips(), [(202.0, 18.0), (226.0, 19.0)]);
+        assert_eq!(rack.row_height(2), 250.0);
+        assert_eq!(
+            rack.drum_knob(224.0, 440.0, 2, 4),
+            rack.rect(236.0, 555.0, 22.0, 40.0)
+        );
     }
 
     #[test]
@@ -1596,14 +1663,14 @@ mod tests {
         );
         assert_eq!(app.touch_page, Some(1));
         assert_eq!(app.panel.focus, 2);
-        let (rack, ys) = touch_rows(layout.page, [2, 3]);
+        let rack = touch_drums(layout.page);
         let (top, height) = rack.drum_strips()[1];
-        let first = rack.rect(224.0, ys[0] + top, 34.0, height).center();
+        let first = rack.rect(224.0, top, 34.0, height).center();
         let voice = app.panel.inst808;
         assert!(!app.panel.steps808[voice][0]);
         tap(&mut app, size, first);
         assert!(app.panel.steps808[voice][0]);
-        for (tranche, page) in [(5, 3), (4, 2), (0, 0)] {
+        for (tranche, page) in [(3, 2), (5, 4), (4, 3), (0, 0)] {
             tap(
                 &mut app,
                 size,
