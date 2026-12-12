@@ -275,7 +275,9 @@ impl App {
             ui.horizontal(|ui| {
                 ui.colored_label(ACID, egui::RichText::new("SAMPLER MIX").strong());
             });
-            let scale = rect.height() / 320.0;
+            // the rack's scale: on the desktop the strip is 262 units wide and 320 tall; the
+            // touch pages' sampler page is taller (App::graphite_pages)
+            let scale = (rect.height() / 320.0).min(rect.width() / 262.0);
             let x_scale = crate::graphite_rack::WIDTH / 1280.0 * scale;
             let power_rect = Rect::from_min_size(
                 egui::pos2(rect.right() - 53.0 * x_scale, rect.top() + 9.0 * scale),
