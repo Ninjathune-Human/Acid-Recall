@@ -596,17 +596,27 @@ impl App {
         }
     }
 
-    pub(crate) fn graphite_fx(&mut self, ui: &mut Ui, rect: Rect) {
+    /// The effects and the master, one card each: stacked, or side by side `across` the rect
+    /// (the touch pages' console, `App::graphite_pages`).
+    pub(crate) fn graphite_fx(&mut self, ui: &mut Ui, rect: Rect, across: bool) {
         let before = self.studio.settings.clone();
         let width = rect.width();
         let gap = 7.0;
         let heights = [0.24, 0.14, 0.14, 0.14, 0.14, 0.20];
         let mut top = rect.top();
         for (i, fraction) in heights.into_iter().enumerate() {
-            let card = Rect::from_min_size(
-                egui::pos2(rect.left(), top),
-                Vec2::new(width, rect.height() * fraction - gap),
-            );
+            let card = if across {
+                let width = (width - 5.0 * gap) / 6.0;
+                Rect::from_min_size(
+                    egui::pos2(rect.left() + i as f32 * (width + gap), rect.top()),
+                    Vec2::new(width, rect.height()),
+                )
+            } else {
+                Rect::from_min_size(
+                    egui::pos2(rect.left(), top),
+                    Vec2::new(width, rect.height() * fraction - gap),
+                )
+            };
             top = card.bottom() + gap;
             surface(ui, card, &format!("graphite-fx-{i}"), |ui| match i {
                 0 => {

@@ -9,8 +9,7 @@ It is published with the project page: `site/app/` on GitHub Pages
 
 - `crates/orb-ui/src/main.rs`: a `main` for wasm32 that starts the app in the page's canvas
   `#acid-recall` on the new empty song with the built-in kit, and logs to the browser console.
-  Its zoom fits the window on every frame (`Fitted`): the whole rack shows without scrolling,
-  at the desktop app's smallest rack (90 % of its design size, `orb_ui::RACK_MIN`) scaled down.
+  It shows the rack's touch pages (`App::touch_page`, below).
 - `crates/orb-ui/src/studio/mod.rs`: the studio's worker jobs run inline (a browser has no
   threads); the next frame polls their result as it polls a thread's.
 - `crates/orb-ui/Cargo.toml`: eframe with wgpu and the built-in fonts only, and no rfd, whose
@@ -22,7 +21,29 @@ It is published with the project page: `site/app/` on GitHub Pages
 - `web/index.html`: the canvas, and a script that resumes the page's audio contexts on the
   first touch, click or key (browsers start Web Audio suspended, and only a call made inside
   such an event may resume it). On iOS 17 and later it also asks for the playback audio
-  session, so the sound plays with the ring/silent switch on silent.
+  session, so the sound plays with the ring/silent switch on silent. The canvas keeps to the
+  safe area: from the home screen, the status bar and the home indicator stay clear of it.
+
+## The touch pages
+
+The whole rack shrunk to an iPad's window drew its controls at 63 % of their size on an iPad
+Pro 11" (a drum step was 29×12 points), where Apple asks for touch targets of 44 points. The
+rows are as wide as the window allows, so the browser build shows the rack in pages instead
+(`App::graphite_pages`, `crates/orb-ui/src/graphite_rack.rs`):
+
+- On top, the transport, as wide as the window. At the bottom, a rail with a tranche for each
+  machine (its level and its ON, the controls of its mixer strip), the sampler (its level and
+  ON) and the effects (the master's meters). A touch elsewhere on a tranche opens its page, and
+  the tranches of the page shown are outlined. Both stay in place on every page.
+- In the middle, one page: the two TB-303s, the two drum machines, the sampler, or the console
+  (the four machines' mixer strips side by side with the TB-303s' sidechain, then the effects
+  and the master in a row of cards).
+- A page's two machines are drawn without their mixer strip, at the largest scale the window
+  allows, and their step buttons are 44 points tall (the drum voices' buttons 40), whatever the
+  scale. In landscape from the home screen (the safe area, below the menu bar), a drum step is
+  45×44 points on an iPad Pro 11" and 55×44 on a 13"; Safari's toolbars leave a little less.
+
+The desktop app keeps the whole rack (`touch_page` is None).
 
 ## Limits
 

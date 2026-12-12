@@ -165,6 +165,9 @@ pub struct App {
     /// Whether the window draws the menu bar (the window of OpenRB-338 does; the headless tests
     /// of the panel at 1:1 do not).
     pub menu: bool,
+    /// The rack's touch pages (`App::graphite_pages`), for the iPad: the page shown, or None for
+    /// the whole rack. The browser build shows them (docs/web.md).
+    pub touch_page: Option<usize>,
     pub(crate) prompt: Option<Then>,
     pub(crate) after_save: Option<Then>,
     pub(crate) export: Option<Job>,
@@ -241,6 +244,7 @@ impl App {
             status: None,
             key_mode: KeyMode::default(),
             menu: false,
+            touch_page: None,
             prompt: None,
             after_save: None,
             export: None,
@@ -670,6 +674,10 @@ impl App {
                     .id_salt("native-rack"),
             );
             rack_ui.add_enabled_ui(enabled, |ui| {
+                if self.touch_page.is_some() {
+                    self.graphite_pages(ui, avail);
+                    return;
+                }
                 egui::ScrollArea::both()
                     .id_salt("rack-viewport")
                     .auto_shrink([false, false])
@@ -682,7 +690,7 @@ impl App {
                         let (canvas, _) = ui.allocate_exact_size(size, Sense::hover());
                         let (sampler, fx) = self.graphite_rack(ui, canvas);
                         self.graphite_sampler(ui, sampler);
-                        self.graphite_fx(ui, fx);
+                        self.graphite_fx(ui, fx, false);
                         for (row, rect) in crate::graphite_rack::sidechain_areas(canvas)
                             .into_iter()
                             .enumerate()

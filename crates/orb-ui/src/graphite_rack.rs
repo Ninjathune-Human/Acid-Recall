@@ -91,10 +91,30 @@ const VOICES_909: [&[DrumParameter]; 12] = [
     &[("rc_level", "LEVEL"), ("rc_tune", "TUNE")],
 ];
 
+/// The height in points of the step buttons on the touch pages (`App::graphite_pages`), and of
+/// the drum voices' buttons, whatever the scale: Apple's smallest touch target is 44 points.
+const TOUCH_STEP: f32 = 44.0;
+const TOUCH_VOICE: f32 = 40.0;
+/// The touch pages' margin and gap between rows, and the height of their rail, in points.
+const TOUCH_GAP: f32 = 12.0;
+const RAIL_HEIGHT: f32 = 80.0;
+/// The rail's tranches: their names, and the page each one opens.
+const RAIL: [(&str, usize); 6] = [
+    ("TB-303 A", 0),
+    ("TB-303 B", 0),
+    ("TR-808", 1),
+    ("TR-909", 1),
+    ("SAMPLER", 2),
+    ("FX · MASTER", 3),
+];
+
 #[derive(Clone, Copy)]
 struct Rack {
     origin: Pos2,
     scale: f32,
+    /// A row of the touch pages: its step buttons, and its drum voices' buttons, are
+    /// `TOUCH_STEP` and `TOUCH_VOICE` points tall.
+    touch: bool,
 }
 
 impl Rack {
@@ -105,6 +125,43 @@ impl Rack {
         Self {
             origin: avail.center() - Vec2::new(WIDTH, HEIGHT) * scale * 0.5,
             scale,
+            touch: false,
+        }
+    }
+
+    /// A TB-303 row's step buttons: their top below the row's top, and their height.
+    fn tb_steps(self) -> (f32, f32) {
+        (
+            126.0,
+            if self.touch {
+                TOUCH_STEP / self.scale
+            } else {
+                27.0
+            },
+        )
+    }
+
+    /// A drum row's voice buttons and step buttons: the top of each below the row's top, and
+    /// the height of each.
+    fn drum_strips(self) -> [(f32, f32); 2] {
+        if self.touch {
+            let voice = TOUCH_VOICE / self.scale;
+            [(202.0, voice), (208.0 + voice, TOUCH_STEP / self.scale)]
+        } else {
+            [(202.0, 18.0), (226.0, 19.0)]
+        }
+    }
+
+    /// A row's height: the desktop's (`ROWS`), or on the touch pages that of its taller buttons.
+    fn row_height(self, row: usize) -> f32 {
+        if !self.touch {
+            ROWS[row].1
+        } else if row < 2 {
+            let (top, height) = self.tb_steps();
+            top + height + 12.0
+        } else {
+            let (top, height) = self.drum_strips()[1];
+            top + height + 10.0
         }
     }
 
@@ -191,12 +248,114 @@ pub(crate) fn machine_power_button(
         Rack {
             origin: Pos2::ZERO,
             scale,
+            touch: false,
         },
         rect,
         id,
         "ON",
         enabled,
     )
+}
+
+/// Where the touch pages put the transport, the page and the rail's tranches, in a window.
+struct TouchLayout {
+    transport: Rack,
+    page: Rect,
+    rail: [Rect; 6],
+}
+
+impl TouchLayout {
+    fn new(avail: Rect) -> Self {
+        let inner = avail.shrink(TOUCH_GAP);
+        // the transport's card spans the width
+        let scale = (inner.width() / (1252.0 * WIDTH / 1280.0)).max(0.1);
+        let transport = Rack {
+            origin: inner.min - Vec2::new(14.0 * WIDTH / 1280.0, 10.0) * scale,
+            scale,
+            touch: false,
+        };
+        let rail_top = inner.bottom() - RAIL_HEIGHT;
+        let page = Rect::from_min_max(
+            Pos2::new(inner.left(), inner.top() + 60.0 * scale + TOUCH_GAP),
+            Pos2::new(inner.right(), rail_top - TOUCH_GAP),
+        );
+        let width = (inner.width() - 5.0 * 8.0) / 6.0;
+        let rail = std::array::from_fn(|i| {
+            Rect::from_min_size(
+                Pos2::new(inner.left() + i as f32 * (width + 8.0), rail_top),
+                Vec2::new(width, RAIL_HEIGHT),
+            )
+        });
+        Self {
+            transport,
+            page,
+            rail,
+        }
+    }
+}
+
+/// Two machines' rows stacked in a touch page, without their mixer strips: the rack, and the
+/// top of each row in it. The rows are as wide as the page, unless their touch buttons need
+/// more height than it has; then they are smaller and centered.
+fn touch_rows(page: Rect, rows: [usize; 2]) -> (Rack, [f32; 2]) {
+    // a row's height in points is `fixed * scale + touch`
+    let parts = |row: usize| {
+        if row < 2 {
+            (138.0, TOUCH_STEP)
+        } else {
+            (218.0, TOUCH_VOICE + TOUCH_STEP)
+        }
+    };
+    let ((fixed_a, touch_a), (fixed_b, touch_b)) = (parts(rows[0]), parts(rows[1]));
+    let width = 832.0 * WIDTH / 1280.0;
+    let scale = (page.width() / width)
+        .min((page.height() - TOUCH_GAP - touch_a - touch_b) / (fixed_a + fixed_b))
+        .max(0.1);
+    let rack = Rack {
+        origin: Pos2::new(
+            page.center().x - (width * 0.5 + 14.0 * WIDTH / 1280.0) * scale,
+            page.top(),
+        ),
+        scale,
+        touch: true,
+    };
+    (rack, [0.0, rack.row_height(rows[0]) + TOUCH_GAP / scale])
+}
+
+/// A level fader of the touch rail: a touch or a drag anywhere along it sets the level there.
+/// The new level, from 0 to 1, when it moved.
+fn rail_fader(
+    ui: &mut Ui,
+    rect: Rect,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    fraction: f32,
+) -> Option<f32> {
+    let response = ui.interact(
+        rect,
+        egui::Id::unique(("rail-fader", id)),
+        Sense::click_and_drag(),
+    );
+    let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 6.0));
+    let x = track.left() + track.width() * fraction.clamp(0.0, 1.0);
+    ui.painter()
+        .rect_filled(track, 3.0, Color32::from_rgb(40, 44, 43));
+    ui.painter().rect_filled(
+        Rect::from_min_max(track.min, Pos2::new(x, track.bottom())),
+        3.0,
+        ACID,
+    );
+    ui.painter().rect_filled(
+        Rect::from_center_size(Pos2::new(x, track.center().y), Vec2::new(14.0, 28.0)),
+        3.0,
+        INK,
+    );
+    if response.dragged() || response.clicked() {
+        response
+            .interact_pointer_pos()
+            .map(|pos| ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0))
+    } else {
+        None
+    }
 }
 
 impl App {
@@ -209,89 +368,8 @@ impl App {
         let active = !self.browsing() && !self.prompting() && !self.error_open();
         ui.add_enabled_ui(active, |ui| {
             self.rack_transport(ui, rack);
-            for (row, &(y, h)) in ROWS.iter().enumerate() {
-                rack.card(ui, rack.rect(14.0, y, 1030.0, h));
-                ui.painter().rect_filled(
-                    rack.rect(14.0, y + 10.0, 3.0, h - 20.0),
-                    rack.scale,
-                    if self.panel.focus == row {
-                        ACID
-                    } else {
-                        BORDER
-                    },
-                );
-                rack.text(ui, 30.0, y + 19.0, 16.0, MACHINES[row], INK);
-                rack.text(
-                    ui,
-                    206.0,
-                    y + 19.0,
-                    8.0,
-                    if row < 2 {
-                        "BASS SYNTHESIZER"
-                    } else {
-                        "RHYTHM COMPOSER"
-                    },
-                    DIM,
-                );
-                self.rack_patterns(ui, rack, row, y);
-                if row < 2 {
-                    self.rack_tb(ui, rack, row, y);
-                } else {
-                    self.rack_tr(ui, rack, row, y);
-                }
-                self.rack_mixer(ui, rack, row, y);
-                if button(
-                    ui,
-                    rack,
-                    rack.rect(740.0, y + 9.0, 43.0, 19.0),
-                    (row, "random"),
-                    "RND",
-                    false,
-                )
-                .clicked()
-                {
-                    self.random_pattern(row);
-                }
-                if button(
-                    ui,
-                    rack,
-                    rack.rect(789.0, y + 9.0, 43.0, 19.0),
-                    (row, "edit"),
-                    "EDIT",
-                    false,
-                )
-                .clicked()
-                {
-                    ui.ctx()
-                        .data_mut(|d| d.insert_temp(egui::Id::unique("graphite-edit"), Some(row)));
-                }
-                if row < 2 {
-                    if button(
-                        ui,
-                        rack,
-                        rack.rect(685.0, y + 9.0, 49.0, 19.0),
-                        (row, "arp"),
-                        "ARP",
-                        false,
-                    )
-                    .on_hover_text("Apply arpeggio now. Configure it in Options > Arpeggiator.")
-                    .clicked()
-                    {
-                        self.apply_arpeggiator_from_rack(row);
-                    }
-                    if button(
-                        ui,
-                        rack,
-                        rack.rect(617.0, y + 9.0, 62.0, 19.0),
-                        (row, "link"),
-                        "LINK TB",
-                        self.generator.options.link_tb,
-                    )
-                    .clicked()
-                    {
-                        self.generator.options.link_tb = !self.generator.options.link_tb;
-                    }
-                }
+            for (row, &(y, _)) in ROWS.iter().enumerate() {
+                self.rack_row(ui, rack, row, y, true);
             }
         });
         self.rack_advanced(ui);
@@ -299,6 +377,250 @@ impl App {
             rack.rect(14.0, 962.0, 1030.0, 320.0),
             rack.rect(1058.0, 84.0, 208.0, 1202.0),
         )
+    }
+
+    /// The touch pages, for the iPad (docs/web.md): the transport on top, one page in the middle
+    /// and at the bottom a rail with each machine's level and ON, whose tranches turn the pages.
+    /// The pages are the two TB-303s, the two drum machines, the sampler, and the console (the
+    /// machines' mixer strips and the effects). Each page fits the window: no scrolling.
+    pub(crate) fn graphite_pages(&mut self, ui: &mut Ui, avail: Rect) {
+        let page = self.touch_page.unwrap_or(0).min(3);
+        let layout = TouchLayout::new(avail);
+        ui.painter()
+            .rect_filled(avail, 0.0, Color32::from_rgb(12, 14, 14));
+        let active = !self.browsing() && !self.prompting() && !self.error_open();
+        ui.add_enabled_ui(active, |ui| {
+            self.rack_transport(ui, layout.transport);
+            match page {
+                0 | 1 => {
+                    let rows = [page * 2, page * 2 + 1];
+                    let (rack, ys) = touch_rows(layout.page, rows);
+                    for (row, y) in rows.into_iter().zip(ys) {
+                        self.rack_row(ui, rack, row, y, false);
+                    }
+                }
+                2 => self.graphite_sampler(ui, layout.page),
+                _ => self.touch_console(ui, layout.page),
+            }
+            self.touch_rail(ui, layout.rail, page);
+        });
+        self.rack_advanced(ui);
+    }
+
+    /// The console page: the four machines' mixer strips side by side, the TB-303s' sidechain
+    /// under theirs, and the effects and the master across the rest of the page.
+    fn touch_console(&mut self, ui: &mut Ui, page: Rect) {
+        let strip = 198.0 * WIDTH / 1280.0;
+        let scale = ((page.width() - 3.0 * TOUCH_GAP) / (4.0 * strip))
+            .min(page.height() * 0.4 / 168.0)
+            .max(0.1);
+        for (row, &(y, _)) in ROWS.iter().enumerate() {
+            let left = page.left() + row as f32 * (strip * scale + TOUCH_GAP);
+            let rack = Rack {
+                origin: Pos2::new(left, page.top()) - Vec2::new(846.0 * WIDTH / 1280.0, y) * scale,
+                scale,
+                touch: false,
+            };
+            let card = rack.rect(846.0, y, 198.0, 168.0);
+            rack.card(ui, card);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(card), |ui| {
+                // the drum machines' strips are drawn for rows taller than the card
+                ui.set_clip_rect(card);
+                self.rack_mixer(ui, rack, row, y);
+                rack.text(ui, 885.0, y + 19.0, 10.0, MACHINES[row], INK);
+            });
+            if row < 2 {
+                self.graphite_sidechain(ui, rack.rect(858.0, y + 119.0, 176.0, 39.0), row);
+            }
+        }
+        let top = page.top() + 168.0 * scale + TOUCH_GAP;
+        self.graphite_fx(
+            ui,
+            Rect::from_min_max(Pos2::new(page.left(), top), page.max),
+            true,
+        );
+    }
+
+    /// The touch pages' rail: a tranche per machine, the sampler and the effects. A machine's
+    /// has its level and its ON, the same controls as its mixer strip; the effects' has the
+    /// master's meters (its level is the transport's). A touch elsewhere on a tranche opens its
+    /// page, whose tranches are outlined.
+    fn touch_rail(&mut self, ui: &mut Ui, rail: [Rect; 6], page: usize) {
+        for (i, (&(name, opens), rect)) in RAIL.iter().zip(rail).enumerate() {
+            if ui
+                .interact(rect, egui::Id::unique(("touch-rail", i)), Sense::click())
+                .clicked()
+            {
+                self.touch_page = Some(opens);
+                if i < 4 {
+                    self.panel.focus = i;
+                }
+            }
+            let shown = opens == page;
+            ui.painter().rect_filled(rect, 6.0, FACE);
+            ui.painter().rect_stroke(
+                rect,
+                6.0,
+                Stroke::new(
+                    if shown { 2.0 } else { 1.0 },
+                    if shown { ACID } else { BORDER },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                rect.left_top() + Vec2::new(12.0, 18.0),
+                Align2::LEFT_CENTER,
+                name,
+                FontId::proportional(13.0),
+                INK,
+            );
+            let power = Rect::from_min_size(
+                Pos2::new(rect.right() - 64.0, rect.center().y - 22.0),
+                Vec2::new(52.0, 44.0),
+            );
+            let level = Rect::from_min_max(
+                Pos2::new(rect.left() + 12.0, rect.bottom() - 46.0),
+                Pos2::new(power.left() - 14.0, rect.bottom() - 2.0),
+            );
+            if i < 4 {
+                let mixer = format!("mixer{}", i + 1);
+                let id = format!("{mixer}.level");
+                let fraction = self.panel.fader(&id) as f32 / 999.0;
+                if let Some(fraction) = rail_fader(ui, level, &id, fraction) {
+                    self.panel.held = Some(id.clone());
+                    self.panel.set_fader(&id, (fraction * 999.0).round() as i32);
+                }
+                let mute = format!("{mixer}.mute");
+                let on = self.panel.toggle_on(&mute);
+                if machine_power_button(ui, power, 1.0, ("rail", i), on).clicked() {
+                    self.panel.press(&mute, 0.0);
+                }
+            } else if i == 4 {
+                let before = self.studio.settings.clone();
+                let bus = &mut self.studio.settings.sampler_bus;
+                if let Some(fraction) = rail_fader(ui, level, "sampler", bus.gain as f32 / 2.0) {
+                    bus.gain = f64::from(fraction) * 2.0;
+                }
+                if machine_power_button(ui, power, 1.0, ("rail", i), bus.enabled).clicked() {
+                    bus.enabled = !bus.enabled;
+                }
+                if self.studio.settings != before {
+                    self.studio.changed();
+                    self.doc.modified = true;
+                }
+            } else {
+                for (k, key) in ["master.meter_l", "master.meter_r"].into_iter().enumerate() {
+                    let meter = f32::from(*self.panel.meters.get(key).unwrap_or(&0)) / 31.0;
+                    let bar = Rect::from_min_size(
+                        Pos2::new(rect.left() + 12.0, rect.bottom() - 32.0 + k as f32 * 10.0),
+                        Vec2::new(rect.width() - 24.0, 5.0),
+                    );
+                    ui.painter()
+                        .rect_filled(bar, 2.0, Color32::from_rgb(40, 44, 43));
+                    ui.painter().rect_filled(
+                        Rect::from_min_size(
+                            bar.min,
+                            Vec2::new(bar.width() * meter.clamp(0.0, 1.0), bar.height()),
+                        ),
+                        2.0,
+                        ACID,
+                    );
+                }
+            }
+        }
+    }
+
+    /// One machine's row: its card, name, patterns, sound and buttons, and on the desktop its
+    /// mixer strip, which the touch pages show on the console instead.
+    fn rack_row(&mut self, ui: &mut Ui, rack: Rack, row: usize, y: f32, mixer: bool) {
+        let h = rack.row_height(row);
+        rack.card(
+            ui,
+            rack.rect(14.0, y, if mixer { 1030.0 } else { 832.0 }, h),
+        );
+        ui.painter().rect_filled(
+            rack.rect(14.0, y + 10.0, 3.0, h - 20.0),
+            rack.scale,
+            if self.panel.focus == row {
+                ACID
+            } else {
+                BORDER
+            },
+        );
+        rack.text(ui, 30.0, y + 19.0, 16.0, MACHINES[row], INK);
+        rack.text(
+            ui,
+            206.0,
+            y + 19.0,
+            8.0,
+            if row < 2 {
+                "BASS SYNTHESIZER"
+            } else {
+                "RHYTHM COMPOSER"
+            },
+            DIM,
+        );
+        self.rack_patterns(ui, rack, row, y);
+        if row < 2 {
+            self.rack_tb(ui, rack, row, y);
+        } else {
+            self.rack_tr(ui, rack, row, y);
+        }
+        if mixer {
+            self.rack_mixer(ui, rack, row, y);
+        }
+        if button(
+            ui,
+            rack,
+            rack.rect(740.0, y + 9.0, 43.0, 19.0),
+            (row, "random"),
+            "RND",
+            false,
+        )
+        .clicked()
+        {
+            self.random_pattern(row);
+        }
+        if button(
+            ui,
+            rack,
+            rack.rect(789.0, y + 9.0, 43.0, 19.0),
+            (row, "edit"),
+            "EDIT",
+            false,
+        )
+        .clicked()
+        {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(egui::Id::unique("graphite-edit"), Some(row)));
+        }
+        if row < 2 {
+            if button(
+                ui,
+                rack,
+                rack.rect(685.0, y + 9.0, 49.0, 19.0),
+                (row, "arp"),
+                "ARP",
+                false,
+            )
+            .on_hover_text("Apply arpeggio now. Configure it in Options > Arpeggiator.")
+            .clicked()
+            {
+                self.apply_arpeggiator_from_rack(row);
+            }
+            if button(
+                ui,
+                rack,
+                rack.rect(617.0, y + 9.0, 62.0, 19.0),
+                (row, "link"),
+                "LINK TB",
+                self.generator.options.link_tb,
+            )
+            .clicked()
+            {
+                self.generator.options.link_tb = !self.generator.options.link_tb;
+            }
+        }
     }
 
     fn rack_transport(&mut self, ui: &mut Ui, rack: Rack) {
@@ -540,6 +862,7 @@ impl App {
         }
         let pattern = self.panel.rows[row].pattern;
         let length = usize::from(self.panel.rows[row].len[pattern as usize]);
+        let (top, height) = rack.tb_steps();
         for step in 0..16 {
             let note = self.panel.synth[row].patterns[pattern as usize][step];
             let selected = self.panel.synth[row].edit as usize == step;
@@ -548,7 +871,7 @@ impl App {
             } else {
                 NOTES[usize::from(note.note.min(12))]
             };
-            let rect = rack.rect(224.0 + step as f32 * 38.0, y + 126.0, 34.0, 27.0);
+            let rect = rack.rect(224.0 + step as f32 * 38.0, y + top, 34.0, height);
             let response = button(ui, rack, rect, (row, "tb-step", step), label, selected);
             if step >= length {
                 ui.painter()
@@ -556,7 +879,7 @@ impl App {
             }
             if self.panel.playing_step303[row] == Some(step) {
                 ui.painter().rect_filled(
-                    rack.rect(225.0 + step as f32 * 38.0, y + 120.0, 32.0, 2.0),
+                    rack.rect(225.0 + step as f32 * 38.0, y + top - 6.0, 32.0, 2.0),
                     0.0,
                     ACID,
                 );
@@ -623,6 +946,7 @@ impl App {
                 "AC", "BD", "SD", "LT", "MT", "HT", "RS", "CP", "CH", "OH", "CC", "RC",
             ]
         };
+        let [(voice_top, voice_height), (step_top, step_height)] = rack.drum_strips();
         for (i, name) in names.into_iter().enumerate() {
             let section = if row == 2 { "tr808" } else { "tr909" };
             let voices = if row == 2 { &VOICES_808 } else { &VOICES_909 };
@@ -690,7 +1014,7 @@ impl App {
             if button(
                 ui,
                 rack,
-                rack.rect(224.0 + i as f32 * 50.0, y + 202.0, 46.0, 18.0),
+                rack.rect(224.0 + i as f32 * 50.0, y + voice_top, 46.0, voice_height),
                 (row, "instrument", i),
                 name,
                 selected == i,
@@ -708,7 +1032,7 @@ impl App {
             } else {
                 self.panel.steps909[self.panel.inst909][step]
             };
-            let rect = rack.rect(224.0 + step as f32 * 38.0, y + 226.0, 34.0, 19.0);
+            let rect = rack.rect(224.0 + step as f32 * 38.0, y + step_top, 34.0, step_height);
             let response = button(
                 ui,
                 rack,
@@ -1183,6 +1507,110 @@ mod tests {
             "The menu must remain at the top of its parent UI"
         );
         output.textures_delta.clear();
+    }
+
+    /// Three frames of `App::show` in a window of `size`: none, a press and a release at `at`.
+    fn tap(app: &mut App, size: Vec2, at: Pos2) {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        for pressed in [None, Some(true), Some(false)] {
+            let events = pressed.map_or_else(Vec::new, |pressed| {
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::default(),
+                    },
+                ]
+            });
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.show(ui),
+            );
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn touch_pages_give_steps_a_44_point_target_on_an_ipad_pro_or_air() {
+        // landscape, in points, below the menu bar: the whole screen of an iPad Pro 11" and 13",
+        // the 11" from its home screen (status bar and home indicator out), an iPad Air 11"
+        for (w, h) in [
+            (1210.0, 834.0),
+            (1376.0, 1032.0),
+            (1210.0, 790.0),
+            (1180.0, 820.0),
+        ] {
+            let avail = Rect::from_min_max(Pos2::new(0.0, 22.0), Pos2::new(w, h));
+            let layout = TouchLayout::new(avail);
+            let transport = layout.transport.rect(14.0, 10.0, 1252.0, 60.0);
+            assert!(avail.contains_rect(transport));
+            assert!(transport.bottom() < layout.page.top());
+            for tranche in layout.rail {
+                assert!(avail.contains_rect(tranche));
+                assert!(tranche.top() > layout.page.bottom());
+            }
+            for rows in [[0, 1], [2, 3]] {
+                let (rack, ys) = touch_rows(layout.page, rows);
+                for (row, y) in rows.into_iter().zip(ys) {
+                    let card = rack.rect(14.0, y, 832.0, rack.row_height(row));
+                    assert!(
+                        layout.page.expand(0.01).contains_rect(card),
+                        "{w}x{h} row {row}"
+                    );
+                    let strips = if row < 2 {
+                        vec![rack.tb_steps()]
+                    } else {
+                        rack.drum_strips().to_vec()
+                    };
+                    let (top, height) = *strips.last().unwrap();
+                    let step = rack.rect(224.0, y + top, 34.0, height);
+                    assert!(step.height() >= TOUCH_STEP - 0.01, "{w}x{h} row {row}");
+                    assert!(step.width() >= 44.0, "{w}x{h} row {row}: {step:?}");
+                    assert!(card.contains_rect(step));
+                }
+                let (_, ys) = touch_rows(layout.page, rows);
+                assert!(ys[1] > ys[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_touch_rail_turns_the_pages_and_a_touch_step_toggles() {
+        let size = Vec2::new(1210.0, 834.0);
+        let mut app = App::new(Panel::new(), None);
+        app.studio.modern = true;
+        app.touch_page = Some(0);
+        let layout = TouchLayout::new(Rect::from_min_size(Pos2::ZERO, size));
+        // the tranches' names, away from their faders and ON buttons
+        tap(
+            &mut app,
+            size,
+            layout.rail[2].left_top() + Vec2::new(30.0, 14.0),
+        );
+        assert_eq!(app.touch_page, Some(1));
+        assert_eq!(app.panel.focus, 2);
+        let (rack, ys) = touch_rows(layout.page, [2, 3]);
+        let (top, height) = rack.drum_strips()[1];
+        let first = rack.rect(224.0, ys[0] + top, 34.0, height).center();
+        let voice = app.panel.inst808;
+        assert!(!app.panel.steps808[voice][0]);
+        tap(&mut app, size, first);
+        assert!(app.panel.steps808[voice][0]);
+        for (tranche, page) in [(5, 3), (4, 2), (0, 0)] {
+            tap(
+                &mut app,
+                size,
+                layout.rail[tranche].left_top() + Vec2::new(30.0, 14.0),
+            );
+            assert_eq!(app.touch_page, Some(page));
+        }
     }
 
     #[test]
